@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Standalone TCP NMEA diagnostic client for the buoy GPS module.
 
-Connects to 192.168.10.200:1000 (configurable), prints raw NMEA sentences,
+Connects to 192.168.1.200:1000 (configurable), prints raw NMEA sentences,
 and emits concise parsed summaries for position / satellite updates.
 
 Uses only the Python standard library.
@@ -16,7 +16,7 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 
-DEFAULT_HOST = "192.168.10.200"
+DEFAULT_HOST = "192.168.1.200"
 DEFAULT_PORT = 1000
 
 FIX_QUALITY = {

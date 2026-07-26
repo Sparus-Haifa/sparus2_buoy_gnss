@@ -1,0 +1,24 @@
+<launch>
+  <!-- Isolated buoy GNSS driver. Does NOT remap to /navigator/gps. -->
+  <arg name="robot_name" default="sparus2"/>
+  <arg name="host" default="192.168.1.200"/>
+  <arg name="port" default="1000"/>
+  <arg name="frame_id" default="$(arg robot_name)/buoy_gnss"/>
+  <arg name="connect_timeout" default="3.0"/>
+  <arg name="socket_timeout" default="2.0"/>
+  <arg name="reconnect_delay" default="2.0"/>
+  <arg name="publish_no_fix" default="true"/>
+
+  <group ns="$(arg robot_name)">
+    <node pkg="sparus2_buoy_gnss" type="buoy_gnss_node.py" name="buoy_gnss" output="screen" respawn="true">
+      <param name="host" value="$(arg host)"/>
+      <param name="port" value="$(arg port)"/>
+      <param name="frame_id" value="$(arg frame_id)"/>
+      <param name="connect_timeout" value="$(arg connect_timeout)"/>
+      <param name="socket_timeout" value="$(arg socket_timeout)"/>
+      <param name="reconnect_delay" value="$(arg reconnect_delay)"/>
+      <param name="publish_no_fix" value="$(arg publish_no_fix)"/>
+      <!-- Node advertises ~nav_sat_fix -> /$(arg robot_name)/buoy_gnss/nav_sat_fix -->
+    </node>
+  </group>
+</launch>

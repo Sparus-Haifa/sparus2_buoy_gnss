@@ -1,83 +1,150 @@
 # sparus2_buoy_gnss
 
-GNSS support for the **Sparus2 towed surface buoy**.
+ROS Noetic package for the GNSS receiver on the **Sparus2 towed surface buoy**.
 
-This repository collects tools and (later) ROS integration for the GNSS receiver mounted on the buoy that is towed by the Sparus2 AUV.
+This package provides:
+
+* A standalone TCP NMEA diagnostic script
+* A ROS driver node that publishes an **isolated** `sensor_msgs/NavSatFix` topic
+
+It does **not** publish to `/sparus2/navigator/gps` and does **not** include a GPS selector yet.
 
 ## GPS endpoint
 
 | Item | Value |
 |------|--------|
-| IP address | `192.168.10.200` |
+| IP address | `192.168.1.200` |
 | TCP port | `1000` |
 | Protocol | TCP stream of NMEA sentences |
 
-The buoy GNSS module exposes a continuous NMEA feed over Ethernet/TCP (not the vehicle’s onboard serial GPS).
+## Package layout
 
-## Verified status (operator console, indoor test)
+```text
+sparus2_buoy_gnss/
+├── CMakeLists.txt
+├── package.xml
+├── setup.py
+├── README.md
+├── scripts/
+│   ├── buoy_gnss_node.py
+│   └── gps_nmea_tcp_diag.py
+├── src/sparus2_buoy_gnss/
+│   ├── __init__.py
+│   └── nmea.py
+├── launch/
+│   └── buoy_gnss.launch
+└── test/
+    └── test_nmea_parser.py
+```
 
-From diagnostics against `192.168.10.200:1000`:
+## Verified TCP status
 
-* Ethernet communication works (host on `192.168.10.0/24` can reach the module)
-* TCP port `1000` is reachable
-* Valid NMEA sentences are received (`GGA`, `RMC`, `GSA`, `GSV`, `VTG`, `GLL`, multi-constellation talkers such as `GN`/`GP`/`GL`/`GA`/`GB`)
-* NMEA checksums were valid for the captured sample
-* The indoor test had **no GNSS position fix** (RMC status `V`, GGA quality `0`, empty lat/lon/UTC)
+Earlier operator-console diagnostics confirmed:
 
-A clear sky view is expected before a valid fix appears.
+* Ethernet / TCP port `1000` reachable
+* Valid multi-GNSS NMEA sentences received (`GN`/`GP`/`GL`/`GA`/`GB`)
+* NMEA checksums valid
+* Indoor tests may report `STATUS_NO_FIX` until the receiver has sky view
 
 ## Diagnostic script
 
-Standalone Python 3 client (standard library only):
-
-```text
-gps_nmea_tcp_diag.py
+```bash
+# From this package (or via rosrun after build)
+python3 scripts/gps_nmea_tcp_diag.py --duration 10
+python3 scripts/gps_nmea_tcp_diag.py --max-sentences 50
+rosrun sparus2_buoy_gnss gps_nmea_tcp_diag.py --duration 10
 ```
 
-It connects to the buoy TCP NMEA endpoint, handles reconnects and partial lines, and prints:
+Prints raw NMEA lines and concise `[POS]` / `[SAT]` summaries. Stdlib only.
 
-* Each raw NMEA sentence (`RAW: ...`)
-* A concise parsed summary on position updates (`[POS] ...`) and satellite updates (`[SAT] ...`)
-* Checksum warnings when a sentence fails validation
-* Session totals on exit
+## ROS driver
 
-### How to run
+Node name: `buoy_gnss`  
+Default topic: `/sparus2/buoy_gnss/nav_sat_fix` (`sensor_msgs/NavSatFix`)  
+Advertised in code as `~nav_sat_fix` (required in rospy so the topic is private to the node).  
+Default frame: `sparus2/buoy_gnss`
 
-From this directory:
+### Private parameters
+
+| Param | Default | Meaning |
+|-------|---------|---------|
+| `~host` | `192.168.1.200` | TCP host |
+| `~port` | `1000` | TCP port |
+| `~frame_id` | `sparus2/buoy_gnss` | `NavSatFix` frame |
+| `~connect_timeout` | `3.0` | TCP connect timeout (s) |
+| `~socket_timeout` | `2.0` | Socket read timeout (s) |
+| `~reconnect_delay` | `2.0` | Delay between reconnects (s) |
+| `~publish_no_fix` | `true` | Publish `STATUS_NO_FIX` when no fix |
+
+### Covariance policy
+
+1. Prefer GST lat/lon/alt stdev → diagonal variances (`COVARIANCE_TYPE_DIAGONAL_KNOWN`)
+2. Else HDOP approximation `sigma = HDOP * 1.5` m (same scale as onboard `nmea_gps`) → `COVARIANCE_TYPE_APPROXIMATED`
+3. Else `COVARIANCE_TYPE_UNKNOWN`
+
+Invalid / no-fix positions use NaN lat/lon/alt (not `0,0`) with `STATUS_NO_FIX`.
+
+### Launch
 
 ```bash
-python3 gps_nmea_tcp_diag.py
+source /home/user/proj/new_env/catkin_test_ws/devel/setup.bash
+export ROS_MASTER_URI=http://192.168.1.71:11311
+export ROS_IP=192.168.1.2
+
+roslaunch sparus2_buoy_gnss buoy_gnss.launch
 ```
 
-Stop with `Ctrl+C`, or use a time / sentence limit:
+Optional args: `robot_name`, `host`, `port`, `frame_id`, timeouts, `publish_no_fix`.
+
+There is **no** remap to `/navigator/gps`.
+
+### Verify
 
 ```bash
-# Run for 10 seconds
-python3 gps_nmea_tcp_diag.py --duration 10
-
-# Capture about 50 NMEA sentences then exit
-python3 gps_nmea_tcp_diag.py --max-sentences 50
-
-# Combine limits and tighten timeouts
-python3 gps_nmea_tcp_diag.py --duration 15 --max-sentences 100 \
-  --connect-timeout 3 --read-timeout 5
+rostopic info /sparus2/buoy_gnss/nav_sat_fix
+rostopic echo -n 3 /sparus2/buoy_gnss/nav_sat_fix
+rosnode info /sparus2/buoy_gnss
+rostopic info /sparus2/navigator/gps   # must NOT list buoy_gnss as publisher
 ```
 
-Optional arguments include `--host`, `--port`, `--connect-timeout`, `--read-timeout`, and `--reconnect-delay`.
+## Unit tests
 
-## ROS status
+```bash
+python3 -m unittest discover -s test -v
+# or after catkin_make with testing enabled:
+# catkin_make run_tests_sparus2_buoy_gnss
+```
 
-This repository does **not** yet contain a ROS package or node.
+## Isolated build workspace
 
-There is no `package.xml`, `CMakeLists.txt`, launch file, or COLA2 integration here yet. The diagnostic script is intentionally standalone so the buoy link can be validated without touching the vehicle stack.
+Do **not** build in `/home/user/catkin_ws`. Use:
 
-## Planned work
+```bash
+mkdir -p /home/user/proj/new_env/catkin_test_ws/src
+ln -sfn /home/user/proj/new_env/sparus2_buoy_gnss \
+  /home/user/proj/new_env/catkin_test_ws/src/sparus2_buoy_gnss
+cd /home/user/proj/new_env/catkin_test_ws
+source /opt/ros/noetic/setup.bash
+catkin_make
+source devel/setup.bash
+```
 
-* ROS node that reads the buoy TCP NMEA stream and publishes COLA2-compatible GPS topics (e.g. `sensor_msgs/NavSatFix` and optionally a richer raw/NMEA message)
-* Keep the buoy feed on its own observable topic(s), separate from the vehicle onboard GPS
-* GPS **source selection** in front of the navigator input (`/<robot>/navigator/gps`):
-  * Prefer onboard vehicle GPS when valid
-  * Fall back to buoy GNSS when onboard GPS is stale/unavailable
-  * Use timeout + hysteresis (no rapid switching, no position averaging by default)
-  * Publish which source is currently selected
-* Reminder: buoy position is offset from the submerged vehicle by the tether length/geometry; treat buoy GNSS as a surface fallback, not as a perfect vehicle-body position
+## Planned work (not in this package yet)
+
+* GPS source selector in front of `/sparus2/navigator/gps`
+* Onboard GPS as primary, buoy GNSS as timeout/hysteresis fallback
+* Reminder: buoy position is offset from the submerged vehicle by the tether
+
+## Vehicle install (later)
+
+```bash
+# On the vehicle
+cd ~/catkin_ws/src
+# copy or clone sparus2_buoy_gnss here
+cd ~/catkin_ws
+source /opt/ros/noetic/setup.bash
+catkin_make --pkg sparus2_buoy_gnss
+# or: catkin build sparus2_buoy_gnss
+source devel/setup.bash
+roslaunch sparus2_buoy_gnss buoy_gnss.launch
+```
