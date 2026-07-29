@@ -1,10 +1,10 @@
 <?xml version="1.0"?>
 <package format="2">
   <name>sparus2_buoy_gnss</name>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <description>
-    ROS driver and diagnostics for the GNSS receiver on the Sparus2 towed surface buoy.
-    Publishes an isolated NavSatFix topic; does not feed the navigator GPS input.
+    ROS driver and GPS source selector for the GNSS receiver on the Sparus2 towed surface buoy.
+    Publishes isolated buoy topics and a test selector output; does not feed the navigator by default.
   </description>
 
   <maintainer email="user@todo.todo">sparus2</maintainer>
@@ -15,6 +15,7 @@
   <depend>rospy</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
+  <depend>nmea_gps</depend>
 
   <export/>
 </package>

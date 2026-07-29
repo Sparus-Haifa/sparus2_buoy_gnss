@@ -2,20 +2,139 @@
 
 ROS Noetic package for the GNSS receiver on the **Sparus2 towed surface buoy**.
 
-This package provides:
+Provides:
 
-* A standalone TCP NMEA diagnostic script
-* A ROS driver node that publishes an **isolated** `sensor_msgs/NavSatFix` topic
+* TCP NMEA diagnostic script
+* Buoy GNSS ROS driver (`buoy_gnss`)
+* GPS source selector (`gps_selector`) for **test / future** integration
 
-It does **not** publish to `/sparus2/navigator/gps` and does **not** include a GPS selector yet.
+**Warning:** buoy GNSS reports the **surface buoy** position. That may differ from the submerged AUV by the tether length/geometry. The selector republishes buoy fixes **as-is** (no tether transform, no averaging).
 
 ## GPS endpoint
 
 | Item | Value |
 |------|--------|
-| IP address | `192.168.1.200` |
-| TCP port | `1000` |
-| Protocol | TCP stream of NMEA sentences |
+| IP | `192.168.1.200` |
+| Port | `1000` |
+| Protocol | TCP NMEA |
+
+## Topics — buoy driver (`buoy_gnss`)
+
+| Topic | Type | Notes |
+|-------|------|-------|
+| `/sparus2/buoy_gnss/nav_sat_fix` | `sensor_msgs/NavSatFix` | One coherent publish per **GGA** epoch |
+| `/sparus2/buoy_gnss/data` | `nmea_gps/GPSData` | Rich data, same message type as onboard `/nmea_gps/data` |
+
+Does **not** publish to `/sparus2/navigator/gps`.
+
+### `nmea_gps/GPSData` field mapping
+
+| Field | Source | Notes |
+|-------|--------|-------|
+| `header` | ROS | `frame_id` = `sparus2/buoy_gnss` |
+| `time_utc` | GGA/RMC/GST | NMEA time string |
+| `latitude` / `longitude` | GGA (prefer) | `0.0` when no fix (onboard convention) |
+| `fix_quality` | GGA | NMEA quality 0–5 |
+| `number_of_satellites` | GGA | Satellites **used** |
+| `hdop` | GGA / GSA | Latest |
+| `altitude` / `geoidal_separation` | GGA | Orthometric alt + separation |
+| `heading` | HDT if present, else RMC COG | COG is not true heading |
+| `latitude_stdev` / `longitude_stdev` / `altitude_stdev` | GST | Else `0.0` |
+| `raw_gpgga` / `raw_gphdt` / `raw_gpgst` | raw sentences | Multi-talker (`$GN…`) stored as received |
+
+**Not in `GPSData` (cannot publish):** PDOP, VDOP, satellites in view, speed, calendar date. Parsed internally for diagnostics/tests only.
+
+`NavSatFix` uses NaN lat/lon when no fix (not `0,0`). Covariance: GST → diagonal known; else HDOP×1.5 m → approximated; else unknown.
+
+## Topics — selector (`gps_selector`)
+
+| Topic | Type | Phase 3 test default |
+|-------|------|------------------|
+| output | `sensor_msgs/NavSatFix` | `/sparus2/gps_selector/test_output` |
+| selected source (latched) | `std_msgs/String` | `/sparus2/gps_selector/selected_source` |
+| status (optional) | `std_msgs/String` | `/sparus2/gps_selector/status` |
+
+### Selected source values
+
+* `ONBOARD` — vehicle GPS preferred
+* `BUOY_FALLBACK` — buoy used after onboard grace
+* `NO_VALID_SOURCE` — neither valid (optional `STATUS_NO_FIX` output; no stale replay)
+
+### Default timing / thresholds
+
+| Param | Default |
+|-------|---------|
+| `message_timeout` | `3.0` s |
+| `onboard_invalid_grace` | `2.0` s |
+| `switch_back_stable_time` | `10.0` s |
+| `max_horizontal_variance` | `10.0` m² |
+| `publish_no_fix` | `true` |
+
+Valid fix requires: `status >= STATUS_FIX`, finite legal lat/lon, live (not latched-only) fresh data, and if covariance is known, `max(cov[0], cov[4]) <= max_horizontal_variance`. Unknown covariance does **not** auto-reject.
+
+### Test wiring vs future production
+
+**Phase 3 test (current launch):**
+
+```text
+onboard input: /sparus2/navigator/gps          # live remapped onboard stream
+buoy input:    /sparus2/buoy_gnss/nav_sat_fix
+output:        /sparus2/gps_selector/test_output   # NOT navigator
+```
+
+**Future production (not activated):**
+
+```text
+onboard input: /sparus2/nmea_gps/nav_sat_fix
+buoy input:    /sparus2/buoy_gnss/nav_sat_fix
+output:        /sparus2/navigator/gps
+```
+
+## Launch
+
+```bash
+# Overlay nmea_gps messages from the operator/vehicle devel space, then this ws
+source /opt/ros/noetic/setup.bash
+source /home/user/catkin_ws/devel/setup.bash
+source /home/user/proj/new_env/catkin_test_ws/devel/setup.bash
+export ROS_MASTER_URI=http://192.168.1.71:11311
+export ROS_IP=192.168.1.2
+
+# Buoy driver only
+roslaunch sparus2_buoy_gnss buoy_gnss.launch
+
+# Selector test (does not start a second buoy driver by default)
+roslaunch sparus2_buoy_gnss gps_selector_test.launch
+# If buoy is not already running:
+roslaunch sparus2_buoy_gnss gps_selector_test.launch launch_buoy:=true
+```
+
+## Build (isolated workspace)
+
+Do **not** build in `/home/user/catkin_ws`.
+
+```bash
+mkdir -p /home/user/proj/new_env/catkin_test_ws/src
+ln -sfn /home/user/proj/new_env/sparus2_buoy_gnss \
+  /home/user/proj/new_env/catkin_test_ws/src/sparus2_buoy_gnss
+cd /home/user/proj/new_env/catkin_test_ws
+source /opt/ros/noetic/setup.bash
+source /home/user/catkin_ws/devel/setup.bash   # provides nmea_gps/GPSData
+catkin_make
+```
+
+## Tests
+
+```bash
+python3 -m py_compile scripts/*.py src/sparus2_buoy_gnss/*.py test/*.py
+python3 -m unittest discover -s test -v
+```
+
+## Diagnostic script
+
+```bash
+rosrun sparus2_buoy_gnss gps_nmea_tcp_diag.py --duration 10
+```
 
 ## Package layout
 
@@ -27,124 +146,15 @@ sparus2_buoy_gnss/
 ├── README.md
 ├── scripts/
 │   ├── buoy_gnss_node.py
+│   ├── gps_selector_node.py
 │   └── gps_nmea_tcp_diag.py
 ├── src/sparus2_buoy_gnss/
-│   ├── __init__.py
-│   └── nmea.py
+│   ├── nmea.py
+│   └── gps_selector.py
 ├── launch/
-│   └── buoy_gnss.launch
+│   ├── buoy_gnss.launch
+│   └── gps_selector_test.launch
 └── test/
-    └── test_nmea_parser.py
-```
-
-## Verified TCP status
-
-Earlier operator-console diagnostics confirmed:
-
-* Ethernet / TCP port `1000` reachable
-* Valid multi-GNSS NMEA sentences received (`GN`/`GP`/`GL`/`GA`/`GB`)
-* NMEA checksums valid
-* Indoor tests may report `STATUS_NO_FIX` until the receiver has sky view
-
-## Diagnostic script
-
-```bash
-# From this package (or via rosrun after build)
-python3 scripts/gps_nmea_tcp_diag.py --duration 10
-python3 scripts/gps_nmea_tcp_diag.py --max-sentences 50
-rosrun sparus2_buoy_gnss gps_nmea_tcp_diag.py --duration 10
-```
-
-Prints raw NMEA lines and concise `[POS]` / `[SAT]` summaries. Stdlib only.
-
-## ROS driver
-
-Node name: `buoy_gnss`  
-Default topic: `/sparus2/buoy_gnss/nav_sat_fix` (`sensor_msgs/NavSatFix`)  
-Advertised in code as `~nav_sat_fix` (required in rospy so the topic is private to the node).  
-Default frame: `sparus2/buoy_gnss`
-
-### Private parameters
-
-| Param | Default | Meaning |
-|-------|---------|---------|
-| `~host` | `192.168.1.200` | TCP host |
-| `~port` | `1000` | TCP port |
-| `~frame_id` | `sparus2/buoy_gnss` | `NavSatFix` frame |
-| `~connect_timeout` | `3.0` | TCP connect timeout (s) |
-| `~socket_timeout` | `2.0` | Socket read timeout (s) |
-| `~reconnect_delay` | `2.0` | Delay between reconnects (s) |
-| `~publish_no_fix` | `true` | Publish `STATUS_NO_FIX` when no fix |
-
-### Covariance policy
-
-1. Prefer GST lat/lon/alt stdev → diagonal variances (`COVARIANCE_TYPE_DIAGONAL_KNOWN`)
-2. Else HDOP approximation `sigma = HDOP * 1.5` m (same scale as onboard `nmea_gps`) → `COVARIANCE_TYPE_APPROXIMATED`
-3. Else `COVARIANCE_TYPE_UNKNOWN`
-
-Invalid / no-fix positions use NaN lat/lon/alt (not `0,0`) with `STATUS_NO_FIX`.
-
-### Launch
-
-```bash
-source /home/user/proj/new_env/catkin_test_ws/devel/setup.bash
-export ROS_MASTER_URI=http://192.168.1.71:11311
-export ROS_IP=192.168.1.2
-
-roslaunch sparus2_buoy_gnss buoy_gnss.launch
-```
-
-Optional args: `robot_name`, `host`, `port`, `frame_id`, timeouts, `publish_no_fix`.
-
-There is **no** remap to `/navigator/gps`.
-
-### Verify
-
-```bash
-rostopic info /sparus2/buoy_gnss/nav_sat_fix
-rostopic echo -n 3 /sparus2/buoy_gnss/nav_sat_fix
-rosnode info /sparus2/buoy_gnss
-rostopic info /sparus2/navigator/gps   # must NOT list buoy_gnss as publisher
-```
-
-## Unit tests
-
-```bash
-python3 -m unittest discover -s test -v
-# or after catkin_make with testing enabled:
-# catkin_make run_tests_sparus2_buoy_gnss
-```
-
-## Isolated build workspace
-
-Do **not** build in `/home/user/catkin_ws`. Use:
-
-```bash
-mkdir -p /home/user/proj/new_env/catkin_test_ws/src
-ln -sfn /home/user/proj/new_env/sparus2_buoy_gnss \
-  /home/user/proj/new_env/catkin_test_ws/src/sparus2_buoy_gnss
-cd /home/user/proj/new_env/catkin_test_ws
-source /opt/ros/noetic/setup.bash
-catkin_make
-source devel/setup.bash
-```
-
-## Planned work (not in this package yet)
-
-* GPS source selector in front of `/sparus2/navigator/gps`
-* Onboard GPS as primary, buoy GNSS as timeout/hysteresis fallback
-* Reminder: buoy position is offset from the submerged vehicle by the tether
-
-## Vehicle install (later)
-
-```bash
-# On the vehicle
-cd ~/catkin_ws/src
-# copy or clone sparus2_buoy_gnss here
-cd ~/catkin_ws
-source /opt/ros/noetic/setup.bash
-catkin_make --pkg sparus2_buoy_gnss
-# or: catkin build sparus2_buoy_gnss
-source devel/setup.bash
-roslaunch sparus2_buoy_gnss buoy_gnss.launch
+    ├── test_nmea_parser.py
+    └── test_gps_selector.py
 ```

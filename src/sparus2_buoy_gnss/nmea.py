@@ -1,13 +1,13 @@
 """Stdlib NMEA helpers for the Sparus2 buoy GNSS driver.
 
-Supports multi-GNSS talkers (GN/GP/GL/GA/GB/...). Parses GGA, RMC, GSA, GST.
+Supports multi-GNSS talkers (GN/GP/GL/GA/GB/...). Parses GGA, RMC, GSA, GSV, GST, HDT.
 No ROS dependency.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
@@ -73,7 +73,6 @@ def _sentence_type(tag: str) -> Optional[str]:
     """Return sentence type (GGA/RMC/...) ignoring talker prefix."""
     if len(tag) < 5:
         return None
-    # $GPGGA / $GNGGA / $GLGGA ...
     return tag[2:]
 
 
@@ -178,7 +177,7 @@ class LineBuffer:
 
 @dataclass
 class NmeaFixState:
-    """Latest useful fields assembled from NMEA sentences."""
+    """Latest coherent fields assembled from NMEA sentences."""
 
     time_utc: Optional[str] = None
     date_utc: Optional[str] = None  # DDMMYY from RMC when available
@@ -195,23 +194,26 @@ class NmeaFixState:
     rmc_valid: Optional[bool] = None
     speed_kn: Optional[float] = None
     course_deg: Optional[float] = None
+    true_heading: Optional[float] = None  # from HDT when present
     lat_stdev: Optional[float] = None
     lon_stdev: Optional[float] = None
     alt_stdev: Optional[float] = None
+    sats_in_view_by_talker: Dict[str, int] = field(default_factory=dict)
+    raw_gga: str = ""
+    raw_hdt: str = ""
+    raw_gst: str = ""
     last_sentence_type: Optional[str] = None
     last_talker: Optional[str] = None
-    updated_position: bool = False
-    updated_quality: bool = False
+    # Publish-control flags set by parse_nmea_sentence
+    epoch_complete: bool = False  # True after a handled GGA (primary epoch)
+    updated_aux: bool = False  # RMC/GSA/GSV/GST/HDT updated state only
 
     def has_valid_fix(self) -> bool:
         if self.latitude is None or self.longitude is None:
             return False
-        if self.rmc_valid is False:
-            # RMC void overrides if recently seen; still allow GGA quality check
-            pass
         if self.fix_quality is not None:
             return 1 <= self.fix_quality <= 5
-        if self.rmc_valid is True and self.latitude is not None:
+        if self.rmc_valid is True:
             return True
         return False
 
@@ -221,11 +223,20 @@ class NmeaFixState:
         self.altitude = None
         self.geoid_separation = None
 
+    def total_sats_in_view(self) -> Optional[int]:
+        if not self.sats_in_view_by_talker:
+            return None
+        return int(sum(self.sats_in_view_by_talker.values()))
+
 
 def parse_nmea_sentence(sentence: str, state: NmeaFixState) -> bool:
-    """Parse one NMEA sentence into state. Returns True if checksum OK and known type handled."""
-    state.updated_position = False
-    state.updated_quality = False
+    """Parse one NMEA sentence into state.
+
+    Returns True if checksum OK and a known type was handled.
+    Sets state.epoch_complete on GGA (preferred publish trigger).
+    """
+    state.epoch_complete = False
+    state.updated_aux = False
 
     ok, _, _ = nmea_checksum_ok(sentence)
     if not ok:
@@ -246,40 +257,55 @@ def parse_nmea_sentence(sentence: str, state: NmeaFixState) -> bool:
     state.last_sentence_type = typ
 
     if typ == "GGA":
-        return _parse_gga(fields, state)
+        ok_parse = _parse_gga(fields, state, sentence)
+        state.epoch_complete = ok_parse
+        return ok_parse
     if typ == "RMC":
-        return _parse_rmc(fields, state)
+        ok_parse = _parse_rmc(fields, state)
+        state.updated_aux = ok_parse
+        return ok_parse
     if typ == "GSA":
-        return _parse_gsa(fields, state)
+        ok_parse = _parse_gsa(fields, state)
+        state.updated_aux = ok_parse
+        return ok_parse
+    if typ == "GSV":
+        ok_parse = _parse_gsv(fields, state, talker)
+        state.updated_aux = ok_parse
+        return ok_parse
     if typ == "GST":
-        return _parse_gst(fields, state)
+        ok_parse = _parse_gst(fields, state, sentence)
+        state.updated_aux = ok_parse
+        return ok_parse
+    if typ == "HDT":
+        ok_parse = _parse_hdt(fields, state, sentence)
+        state.updated_aux = ok_parse
+        return ok_parse
     return False
 
 
-def _parse_gga(fields: List[str], state: NmeaFixState) -> bool:
+def _parse_gga(fields: List[str], state: NmeaFixState, raw: str) -> bool:
     # GGA: time,lat,NS,lon,EW,quality,numSV,HDOP,alt,M,sep,M,...
     if len(fields) < 10:
         return False
+    state.raw_gga = raw
     if fields[1]:
         state.time_utc = fields[1]
 
     quality = _safe_int(fields[6]) if len(fields) > 6 else None
     state.fix_quality = quality
-    state.updated_quality = True
     state.sats_used = _safe_int(fields[7]) if len(fields) > 7 else state.sats_used
-    state.hdop = _safe_float(fields[8]) if len(fields) > 8 else state.hdop
+    hdop = _safe_float(fields[8]) if len(fields) > 8 else None
+    if hdop is not None:
+        state.hdop = hdop
 
     if quality is None or quality == 0 or quality > 5:
-        # Invalid / unsupported quality: do not invent lat/lon = 0,0
         state.clear_position()
-        state.updated_position = True
         return True
 
     lat = dm_to_deg(fields[2], fields[3]) if len(fields) > 3 else None
     lon = dm_to_deg(fields[4], fields[5]) if len(fields) > 5 else None
     if lat is None or lon is None:
         state.clear_position()
-        state.updated_position = True
         return True
 
     state.latitude = lat
@@ -287,42 +313,44 @@ def _parse_gga(fields: List[str], state: NmeaFixState) -> bool:
     state.altitude = _safe_float(fields[9]) if len(fields) > 9 else None
     if len(fields) > 11:
         state.geoid_separation = _safe_float(fields[11])
-    state.updated_position = True
     return True
 
 
 def _parse_rmc(fields: List[str], state: NmeaFixState) -> bool:
     # RMC: time,status,lat,NS,lon,EW,speed,cog,date,...
+    # Updates aux state only; does not drive NavSatFix publish epochs.
     if len(fields) < 10:
         return False
     if fields[1]:
         state.time_utc = fields[1]
     status = fields[2].upper() if fields[2] else ""
     state.rmc_valid = status == "A"
-    state.updated_quality = True
 
     if fields[9]:
         state.date_utc = fields[9]
 
-    state.speed_kn = _safe_float(fields[7]) if len(fields) > 7 else state.speed_kn
-    state.course_deg = _safe_float(fields[8]) if len(fields) > 8 else state.course_deg
+    speed = _safe_float(fields[7]) if len(fields) > 7 else None
+    if speed is not None:
+        state.speed_kn = speed
+    course = _safe_float(fields[8]) if len(fields) > 8 else None
+    if course is not None:
+        state.course_deg = course
 
+    # If RMC is void and GGA has not established a fix, clear position.
     if not state.rmc_valid:
-        # Void: clear position from RMC (GGA may still fill later)
-        # Do not force zeros.
         if state.fix_quality is None or state.fix_quality == 0:
             state.clear_position()
-            state.updated_position = True
         return True
 
-    lat = dm_to_deg(fields[3], fields[4]) if fields[3] else None
-    lon = dm_to_deg(fields[5], fields[6]) if fields[5] else None
-    if lat is not None and lon is not None:
-        state.latitude = lat
-        state.longitude = lon
-        state.updated_position = True
-        if state.fix_quality is None:
-            state.fix_quality = 1
+    # Prefer GGA for position; only fill lat/lon from RMC if GGA has not set them yet.
+    if state.latitude is None or state.longitude is None:
+        lat = dm_to_deg(fields[3], fields[4]) if fields[3] else None
+        lon = dm_to_deg(fields[5], fields[6]) if fields[5] else None
+        if lat is not None and lon is not None:
+            state.latitude = lat
+            state.longitude = lon
+            if state.fix_quality is None:
+                state.fix_quality = 1
     return True
 
 
@@ -333,19 +361,37 @@ def _parse_gsa(fields: List[str], state: NmeaFixState) -> bool:
     mode = _safe_int(fields[2])
     if mode is not None:
         state.mode_fix = mode
-        state.updated_quality = True
-    state.pdop = _safe_float(fields[15]) or state.pdop
+    pdop = _safe_float(fields[15])
+    if pdop is not None:
+        state.pdop = pdop
     hdop = _safe_float(fields[16])
     if hdop is not None:
         state.hdop = hdop
-    state.vdop = _safe_float(fields[17]) or state.vdop
+    vdop = _safe_float(fields[17])
+    if vdop is not None:
+        state.vdop = vdop
     return True
 
 
-def _parse_gst(fields: List[str], state: NmeaFixState) -> bool:
+def _parse_gsv(fields: List[str], state: NmeaFixState, talker: str) -> bool:
+    # GSV: total_msgs, msg_num, sats_in_view, ...
+    if len(fields) < 4:
+        return False
+    siv = _safe_int(fields[3])
+    if siv is None:
+        return False
+    # Prefer first message of a multi-part group (msg_num == 1)
+    msg_num = _safe_int(fields[2]) if fields[2] else 1
+    if msg_num in (None, 1):
+        state.sats_in_view_by_talker[talker] = siv
+    return True
+
+
+def _parse_gst(fields: List[str], state: NmeaFixState, raw: str) -> bool:
     # GST: time,rms,maj,min,ori,lat_std,lon_std,alt_std
     if len(fields) < 9:
         return False
+    state.raw_gst = raw
     if fields[1]:
         state.time_utc = fields[1]
     state.lat_stdev = _safe_float(fields[6])
@@ -354,12 +400,19 @@ def _parse_gst(fields: List[str], state: NmeaFixState) -> bool:
     return True
 
 
-def nmea_utc_to_unix(state: NmeaFixState) -> Optional[float]:
-    """Build UTC unix time from RMC date + GGA/RMC time when both are present.
+def _parse_hdt(fields: List[str], state: NmeaFixState, raw: str) -> bool:
+    if len(fields) < 2:
+        return False
+    heading = _safe_float(fields[1])
+    if heading is None:
+        return False
+    state.true_heading = heading
+    state.raw_hdt = raw
+    return True
 
-    Returns None if date or time is incomplete (caller should use receive time).
-    Does not invent a date.
-    """
+
+def nmea_utc_to_unix(state: NmeaFixState) -> Optional[float]:
+    """Build UTC unix time from RMC date + GGA/RMC time when both are present."""
     if not state.time_utc or not state.date_utc:
         return None
     tod = parse_nmea_time_of_day(state.time_utc)
@@ -369,7 +422,9 @@ def nmea_utc_to_unix(state: NmeaFixState) -> Optional[float]:
     year, month, day = date
     hour, minute, second, micro = tod
     try:
-        dt = datetime(year, month, day, hour, minute, min(second, 59), micro, tzinfo=timezone.utc)
+        dt = datetime(
+            year, month, day, hour, minute, min(second, 59), micro, tzinfo=timezone.utc
+        )
     except ValueError:
         return None
     return dt.timestamp()
@@ -379,12 +434,6 @@ def fix_quality_to_status(fix_quality: Optional[int], has_fix: bool) -> int:
     """Map NMEA GGA quality to sensor_msgs/NavSatStatus.status."""
     if not has_fix or fix_quality is None or fix_quality == 0 or fix_quality > 5:
         return STATUS_NO_FIX
-    # Align with existing nmea_gps driver: status ~= quality - 1 for 1..5
-    # 1 GPS -> STATUS_FIX (0)
-    # 2 DGPS -> STATUS_SBAS_FIX (1)
-    # 3 PPS -> 2 (GBAS)
-    # 4 RTK -> 3 (beyond enum; keep numeric)
-    # 5 Float RTK -> 4
     return fix_quality - 1
 
 
@@ -399,7 +448,6 @@ def build_nav_sat_fix_dict(state: NmeaFixState, frame_id: str) -> Dict[str, obje
         if state.altitude is not None:
             alt = state.altitude
             if state.geoid_separation is not None:
-                # Match onboard nmea_gps: altitude + geoidal_separation (HAE)
                 alt = state.altitude + state.geoid_separation
         else:
             alt = float("nan")
@@ -426,7 +474,6 @@ def build_nav_sat_fix_dict(state: NmeaFixState, frame_id: str) -> Dict[str, obje
             cov[8] = cov[0]
         cov_type = COVARIANCE_TYPE_DIAGONAL_KNOWN
     elif state.hdop is not None and state.hdop > 0.0 and has_fix:
-        # Documented HDOP approximation (same scale factor as nmea_gps / nmea_navsat_driver)
         sigma = state.hdop * HDOP_TO_METERS
         var = sigma ** 2
         cov[0] = var
@@ -434,20 +481,77 @@ def build_nav_sat_fix_dict(state: NmeaFixState, frame_id: str) -> Dict[str, obje
         cov[8] = var
         cov_type = COVARIANCE_TYPE_APPROXIMATED
 
-    stamp_unix = nmea_utc_to_unix(state)
-
     return {
         "frame_id": frame_id,
         "status": status,
-        "service": 1,  # SERVICE_GPS
+        "service": 1,
         "latitude": lat,
         "longitude": lon,
         "altitude": alt,
         "position_covariance": cov,
         "position_covariance_type": cov_type,
-        "stamp_unix": stamp_unix,  # None => use ROS receive time
+        "stamp_unix": nmea_utc_to_unix(state),
         "has_fix": has_fix,
         "fix_quality": state.fix_quality,
         "sats_used": state.sats_used,
         "hdop": state.hdop,
+    }
+
+
+def build_gps_data_dict(state: NmeaFixState, frame_id: str) -> Dict[str, object]:
+    """Build an nmea_gps/GPSData-like dict.
+
+    Follows onboard conventions: missing numeric fields use 0 / 0.0; strings empty.
+    Note: nmea_gps/GPSData has no fields for PDOP, VDOP, sats-in-view, speed, or date.
+    Those are kept in NmeaFixState only (see README).
+    """
+    has_fix = state.has_valid_fix()
+    if has_fix and state.latitude is not None and state.longitude is not None:
+        lat = float(state.latitude)
+        lon = float(state.longitude)
+        alt = float(state.altitude) if state.altitude is not None else 0.0
+        geoid = (
+            float(state.geoid_separation) if state.geoid_separation is not None else 0.0
+        )
+    else:
+        # Match onboard nmea_gps driver: zero position when no fix
+        lat = 0.0
+        lon = 0.0
+        alt = 0.0
+        geoid = 0.0
+
+    # Prefer true heading from HDT; else RMC course over ground (documented).
+    if state.true_heading is not None:
+        heading = float(state.true_heading)
+    elif state.course_deg is not None:
+        heading = float(state.course_deg)
+    else:
+        heading = 0.0
+
+    return {
+        "frame_id": frame_id,
+        "stamp_unix": nmea_utc_to_unix(state),
+        "time_utc": state.time_utc or "",
+        "date_utc": state.date_utc or "",  # not in GPSData; retained for debug/tests
+        "latitude": lat,
+        "longitude": lon,
+        "fix_quality": int(state.fix_quality) if state.fix_quality is not None else 0,
+        "number_of_satellites": int(state.sats_used) if state.sats_used is not None else 0,
+        "hdop": float(state.hdop) if state.hdop is not None else 0.0,
+        "altitude": alt,
+        "geoidal_separation": geoid,
+        "heading": heading,
+        "latitude_stdev": float(state.lat_stdev) if state.lat_stdev is not None else 0.0,
+        "longitude_stdev": float(state.lon_stdev) if state.lon_stdev is not None else 0.0,
+        "altitude_stdev": float(state.alt_stdev) if state.alt_stdev is not None else 0.0,
+        "raw_gpgga": state.raw_gga,
+        "raw_gphdt": state.raw_hdt,
+        "raw_gpgst": state.raw_gst,
+        # Extra (not published on GPSData) for tests / future use
+        "pdop": state.pdop,
+        "vdop": state.vdop,
+        "sats_in_view": state.total_sats_in_view(),
+        "speed_kn": state.speed_kn,
+        "course_deg": state.course_deg,
+        "has_fix": has_fix,
     }

@@ -1,0 +1,53 @@
+<launch>
+  <!--
+    Phase 3 TEST wiring only.
+    - Does NOT publish to /navigator/gps
+    - Onboard input uses the currently remapped live topic /sparus2/navigator/gps
+      (same data as onboard nmea_gps, without changing vehicle launches)
+    - Buoy input: /sparus2/buoy_gnss/nav_sat_fix
+    - Output: /sparus2/gps_selector/test_output
+
+    Future production wiring (NOT activated here):
+      onboard: /sparus2/nmea_gps/nav_sat_fix
+      buoy:    /sparus2/buoy_gnss/nav_sat_fix
+      output:  /sparus2/navigator/gps
+  -->
+
+  <arg name="robot_name" default="sparus2"/>
+  <arg name="launch_buoy" default="false"
+       doc="Set true only if /sparus2/buoy_gnss/nav_sat_fix has no publisher"/>
+  <arg name="host" default="192.168.1.200"/>
+  <arg name="port" default="1000"/>
+
+  <arg name="onboard_topic" default="/$(arg robot_name)/navigator/gps"/>
+  <arg name="buoy_topic" default="/$(arg robot_name)/buoy_gnss/nav_sat_fix"/>
+  <arg name="output_topic" default="/$(arg robot_name)/gps_selector/test_output"/>
+  <arg name="selected_source_topic" default="/$(arg robot_name)/gps_selector/selected_source"/>
+
+  <arg name="message_timeout" default="3.0"/>
+  <arg name="onboard_invalid_grace" default="2.0"/>
+  <arg name="switch_back_stable_time" default="10.0"/>
+  <arg name="max_horizontal_variance" default="10.0"/>
+  <arg name="publish_no_fix" default="true"/>
+
+  <include if="$(arg launch_buoy)" file="$(find sparus2_buoy_gnss)/launch/buoy_gnss.launch">
+    <arg name="robot_name" value="$(arg robot_name)"/>
+    <arg name="host" value="$(arg host)"/>
+    <arg name="port" value="$(arg port)"/>
+  </include>
+
+  <group ns="$(arg robot_name)">
+    <node pkg="sparus2_buoy_gnss" type="gps_selector_node.py" name="gps_selector"
+          output="screen" respawn="true">
+      <param name="onboard_topic" value="$(arg onboard_topic)"/>
+      <param name="buoy_topic" value="$(arg buoy_topic)"/>
+      <param name="output_topic" value="$(arg output_topic)"/>
+      <param name="selected_source_topic" value="$(arg selected_source_topic)"/>
+      <param name="message_timeout" value="$(arg message_timeout)"/>
+      <param name="onboard_invalid_grace" value="$(arg onboard_invalid_grace)"/>
+      <param name="switch_back_stable_time" value="$(arg switch_back_stable_time)"/>
+      <param name="max_horizontal_variance" value="$(arg max_horizontal_variance)"/>
+      <param name="publish_no_fix" value="$(arg publish_no_fix)"/>
+    </node>
+  </group>
+</launch>

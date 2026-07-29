@@ -21,6 +21,7 @@ from sparus2_buoy_gnss.nmea import (  # noqa: E402
     STATUS_NO_FIX,
     LineBuffer,
     NmeaFixState,
+    build_gps_data_dict,
     build_nav_sat_fix_dict,
     dm_to_deg,
     nmea_checksum_ok,
@@ -169,6 +170,67 @@ class TestRmcGsaGst(unittest.TestCase):
         self.assertEqual(fields["position_covariance_type"], COVARIANCE_TYPE_DIAGONAL_KNOWN)
         self.assertAlmostEqual(fields["position_covariance"][0], 5.8 ** 2, places=3)
         self.assertAlmostEqual(fields["position_covariance"][4], 5.6 ** 2, places=3)
+
+    def test_gsv_sats_in_view(self):
+        state = NmeaFixState()
+        s = make_sentence("GPGSV,2,1,06,14,,,08,25,,,08,26,,,10,27,,,15,1")
+        self.assertTrue(parse_nmea_sentence(s, state))
+        self.assertEqual(state.sats_in_view_by_talker["GP"], 6)
+        self.assertEqual(state.total_sats_in_view(), 6)
+
+
+class TestEpochAndGpsData(unittest.TestCase):
+    def test_gga_sets_epoch_rmc_does_not(self):
+        state = NmeaFixState()
+        rmc = make_sentence(
+            "GNRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W"
+        )
+        self.assertTrue(parse_nmea_sentence(rmc, state))
+        self.assertFalse(state.epoch_complete)
+        self.assertTrue(state.updated_aux)
+        gga = make_sentence(
+            "GNGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,"
+        )
+        self.assertTrue(parse_nmea_sentence(gga, state))
+        self.assertTrue(state.epoch_complete)
+
+    def test_coherent_gps_data_from_mixed_sentences(self):
+        state = NmeaFixState()
+        parse_nmea_sentence(
+            make_sentence(
+                "GNRMC,092725.00,A,4717.11399,N,00833.91590,E,0.1,45.0,260726,,"
+            ),
+            state,
+        )
+        parse_nmea_sentence(
+            make_sentence("GNGSA,A,3,04,05,,,,,,,,,,,1.5,1.2,0.8,1"), state
+        )
+        parse_nmea_sentence(
+            make_sentence("GPGSV,1,1,07,11,,,08,12,,,09,13,,,17,1"), state
+        )
+        parse_nmea_sentence(
+            make_sentence(
+                "GNGGA,092725.00,4717.11399,N,00833.91590,E,1,08,1.01,499.6,M,48.0,M,,"
+            ),
+            state,
+        )
+        data = build_gps_data_dict(state, "sparus2/buoy_gnss")
+        self.assertTrue(data["has_fix"])
+        self.assertEqual(data["fix_quality"], 1)
+        self.assertEqual(data["number_of_satellites"], 8)
+        self.assertAlmostEqual(data["hdop"], 1.01)  # GGA overwrote GSA hdop
+        self.assertEqual(data["time_utc"], "092725.00")
+        self.assertEqual(data["date_utc"], "260726")
+        self.assertAlmostEqual(data["heading"], 45.0)  # RMC course -> heading
+        self.assertEqual(data["sats_in_view"], 7)  # not in GPSData msg; extra field
+        self.assertAlmostEqual(data["pdop"], 1.5)
+        self.assertTrue(data["raw_gpgga"].startswith("$GNGGA"))
+        # NavSatFix still uses NaN for no-fix; GPSData uses 0 convention when invalid
+        state2 = NmeaFixState()
+        parse_nmea_sentence(make_sentence("GNGGA,,,,,,0,00,99.99,,,,,,"), state2)
+        data2 = build_gps_data_dict(state2, "f")
+        self.assertEqual(data2["latitude"], 0.0)
+        self.assertEqual(data2["fix_quality"], 0)
 
 
 class TestLineBuffer(unittest.TestCase):
