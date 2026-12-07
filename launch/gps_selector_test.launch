@@ -16,8 +16,8 @@
   <arg name="robot_name" default="sparus2"/>
   <arg name="launch_buoy" default="false"
        doc="Set true only if /sparus2/buoy_gnss/nav_sat_fix has no publisher"/>
-  <arg name="host" default="192.168.1.200"/>
-  <arg name="port" default="1000"/>
+  <arg name="host" default="192.168.1.90"/>
+  <arg name="port" default="5002"/>
 
   <arg name="onboard_topic" default="/$(arg robot_name)/navigator/gps"/>
   <arg name="buoy_topic" default="/$(arg robot_name)/buoy_gnss/nav_sat_fix"/>

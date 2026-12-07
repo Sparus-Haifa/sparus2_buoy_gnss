@@ -14,9 +14,11 @@ Provides:
 
 | Item | Value |
 |------|--------|
-| IP | `192.168.1.200` |
-| Port | `1000` |
-| Protocol | TCP NMEA |
+| IP | `192.168.1.90` (RP2350 modem bridge, ALICE LAN) |
+| Port | `5002` |
+| Protocol | TCP NMEA (u-blox M9N, 1 Hz, GN talker; GGA/RMC/GSA/GSV/GLL/VTG) |
+
+The bridge serves **one client at a time** on 5002: a new connection replaces the previous one. Run only `buoy_gnss`; stop it before using `gps_nmea_tcp_diag.py` or u-center. GPS health: `GPS` on the bridge control port 5001. Old endpoint (pre-2026-12 buoy): 192.168.1.200:1000.
 
 ## Topics — buoy driver (`buoy_gnss`)
 

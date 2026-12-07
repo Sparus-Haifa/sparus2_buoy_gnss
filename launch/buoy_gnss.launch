@@ -1,8 +1,8 @@
 <launch>
   <!-- Isolated buoy GNSS driver. Does NOT remap to /navigator/gps. -->
   <arg name="robot_name" default="sparus2"/>
-  <arg name="host" default="192.168.1.200"/>
-  <arg name="port" default="1000"/>
+  <arg name="host" default="192.168.1.90"/>
+  <arg name="port" default="5002"/>
   <arg name="frame_id" default="$(arg robot_name)/buoy_gnss"/>
   <arg name="connect_timeout" default="3.0"/>
   <arg name="socket_timeout" default="2.0"/>

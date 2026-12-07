@@ -31,8 +31,8 @@ from sparus2_buoy_gnss.nmea import (
 
 class BuoyGnssNode(object):
     def __init__(self):
-        self.host = rospy.get_param("~host", "192.168.1.200")
-        self.port = int(rospy.get_param("~port", 1000))
+        self.host = rospy.get_param("~host", "192.168.1.90")
+        self.port = int(rospy.get_param("~port", 5002))
         self.frame_id = rospy.get_param("~frame_id", "sparus2/buoy_gnss")
         self.connect_timeout = float(rospy.get_param("~connect_timeout", 3.0))
         self.socket_timeout = float(rospy.get_param("~socket_timeout", 2.0))
